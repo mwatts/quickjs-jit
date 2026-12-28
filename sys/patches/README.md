@@ -389,14 +389,31 @@ below 2048 has 42 zero low bits, so all of those shared one bucket. #1815 runs
 the hash through a finalizer. That is slower than before for the keys whose low
 bits were fine, such as `2 ** 53 + 2 * i`, and for a map with one key.
 
-This patch does not mix the good bits. A number that is a 32-bit integer selects
-its bucket by its value, and any other number by the low bits of both halves of
-its double, as before. The bits above the table size are multiplied by the golden
-ratio and shift that bucket. So consecutive keys of any size have a bucket each,
-and multiples of a power of two still spread. Objects and symbols use the high
-bits of the product. Lookups compare the bits of two keys before they call
-`js_same_value_zero`, and `set` and `add` compute the bucket of a new key once
-instead of twice. Strings and BigInts beyond 64 bits keep their buckets.
+Any such hash also makes maps slower whose keys were spread well: 1,000 daily
+timestamps have nearly a bucket each with the multiplication, and a random hash
+gives them collisions.
+
+So a map keeps the multiplication until it is seen to fail. When the table grows
+beyond 8 buckets, `map_hash_is_poor` follows the chains of up to eight of the last
+records; one of 12 records, where a good hash has two on average, sets `hash_mix`
+for that map and relinks it with the second hash. Several records are looked at
+because in a map of mixed keys only those of one type may share a bucket. There is
+no change below 16 records: building such a map with the second hash costs more
+than its short chains do.
+
+The second hash does not mix the good bits either. A number that is a 32-bit
+integer selects its bucket by its value, and any other number by the low bits of
+both halves of its double. The bits above the table size are multiplied by the
+golden ratio and shift that bucket. So consecutive keys of any size have a bucket
+each, and multiples of a power of two still spread. The shift is an addition: with
+an exclusive or, evenly spaced keys no longer take buckets in order, and reading
+1,000,000 multiples of 255 was slower than before from cache misses. Objects and symbols use
+the high bits of the product. Strings and BigInts beyond 64 bits have one hash.
+
+`map_find_record_at` has a loop for each kind of key, and only the rest, such as
+ropes, calls `js_same_value_zero`. That and computing the bucket of a new key once
+instead of twice in `set` and `add` pay for the extra work, so small maps are not
+slower than before.
 
 The patch also makes a string that is still in pieces (a rope) hash like the equal
 flat string: its tag and the length of every piece went into the hash, so a `Map`

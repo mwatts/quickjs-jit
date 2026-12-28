@@ -60,7 +60,7 @@ const EXPECTED_PATCHES: [(&str, u64); 59] = [
     ("0061-for-await-using-sync.patch", 0x84898f48ae241a25),
     ("0062-bytecode-module-resolution.patch", 0xb6717782374b86de),
     ("0063-young-collections.patch", 0x49df9d762eb7f2de),
-    ("0065-map-key-buckets.patch", 0x53db58edca831002),
+    ("0065-map-key-buckets.patch", 0x6ab2f6b8ca8935c5),
 ];
 pub(crate) const BASELINE_FILES: [&str; 19] = [
     "api-test.c",
@@ -100,7 +100,7 @@ const PATCHED_FILE_FINGERPRINTS: [(&str, u64); 21] = [
     ("list.h", 0xb3095148dbb457f9),
     ("quickjs-atom.h", 0x93cc1e96728583ab),
     ("quickjs-c-atomics.h", 0x490b0f29f6313fc0),
-    ("quickjs.c", 0x55739b4298b7a81f),
+    ("quickjs.c", 0x8f48fef1cbce206b),
     ("quickjs-jit.h", 0x2602b4ce99957784),
     ("quickjs-jit-helpers.h", 0x7a0c9a1fbeb20014),
     ("quickjs-opcode.h", 0x3d05cfdf5cf72930),

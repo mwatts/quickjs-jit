@@ -182,10 +182,26 @@ mod map_keys {
                             check("as double " + i, m.get(asDouble[0]) === i && m.get(i / 4 * 4) === i);
                         }
                         check("absent", !m.has(base - 1) && !m.has(base + n) && !m.has(base + 0.25));
+                        const doubles = new Set();
+                        for (let i = base; i < base + n; i++) {
+                            asDouble[0] = i;
+                            doubles.add(asDouble[0]);
+                            check("as int " + i, doubles.has(i) && doubles.add(i).size === i - base + 1);
+                        }
                     }
 
                     // All earlier keys are still found each time the table grows.
-                    for (const key of [i => i, i => 1.79e12 + i, i => 2 ** 53 + 2 * i, i => "k" + i, i => BigInt(i)]) {
+                    // The first families change to the other hash while it grows, the
+                    // timestamps of whole days keep theirs, and a map of mixed keys
+                    // changes when only some of its keys share a bucket.
+                    const pool = Array.from({ length: 300 }, (_, i) => i % 2 ? { i } : Symbol(i));
+                    const families = [
+                        i => i, i => i + 0.5, i => 1.79e12 + i, i => BigInt(i), i => pool[i],
+                        i => 2 ** 53 + 2 * i, i => 1.7e12 + i * 86400000, i => "k" + i,
+                        i => 1790000000000000000n + BigInt(i) * 4194304n, i => i % 2 ? i : i + 0.5,
+                        i => i % 2 ? i : "k" + i, i => [i, i + 0.5, "k" + i, BigInt(i), pool[i]][i % 5],
+                    ];
+                    for (const key of families) {
                         const m = new Map();
                         for (let i = 0; i < 300; i++) {
                             m.set(key(i), i);
@@ -199,6 +215,15 @@ mod map_keys {
                     for (let i = 0; i < n; i++) check("double " + i, doubles.has(i + 0.5));
                     check("big", new Map([[2 ** 53 + 2, 1]]).get(2 ** 53 + 2) === 1);
                     check("bigint", new Map([[10n ** 30n, 1]]).get(10n ** 30n) === 1);
+
+                    // A few keys that share a bucket in a small table.
+                    const plain = [null, undefined, true, false, 0, "", NaN];
+                    const few = new Map();
+                    for (const [i, key] of plain.entries()) {
+                        check("not there yet " + i, !few.has(key));
+                        few.set(key, i);
+                    }
+                    for (const [i, key] of plain.entries()) check("plain " + i, few.get(key) === i);
 
                     // A string still in pieces is the same key as the flat one.
                     for (const [l, r] of [["a", "b"], ["a", "键"]]) {

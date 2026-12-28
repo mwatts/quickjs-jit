@@ -256,6 +256,24 @@ impl<'js, T> Module<'js, T> {
 }
 
 impl<'js> Module<'js, Declared> {
+    /// Takes a module value that QuickJS returned. The context's module list keeps the definition
+    /// alive, so the reference the value holds is released: it would outlive the context.
+    unsafe fn from_owned_value(ctx: Ctx<'js>, value: qjs::JSValue) -> Result<Self> {
+        let ptr = NonNull::new(qjs::JS_VALUE_GET_PTR(value).cast()).ok_or(Error::Unknown)?;
+        qjs::JS_FreeValue(ctx.as_ptr(), value);
+        Ok(Module::from_ptr(ctx, ptr))
+    }
+
+    /// Marks a new native module, which imports nothing, as resolved. When an import fails to
+    /// resolve, QuickJS frees all modules that are not.
+    unsafe fn resolve(&self) -> Result<()> {
+        let value = qjs::JS_MKPTR(qjs::JS_TAG_MODULE, self.ptr.as_ptr().cast());
+        if qjs::JS_ResolveModule(self.ctx.as_ptr(), value) < 0 {
+            return Err(Error::Exception);
+        }
+        Ok(())
+    }
+
     /// Declare a module but don't evaluate it.
     pub fn declare<N, S>(ctx: Ctx<'js>, name: N, source: S) -> Result<Module<'js, Declared>>
     where
@@ -271,10 +289,7 @@ impl<'js> Module<'js, Declared> {
         debug_assert_eq!(qjs::JS_TAG_MODULE, unsafe {
             qjs::JS_VALUE_GET_TAG(module_val)
         });
-        let module_ptr = unsafe {
-            NonNull::new(qjs::JS_VALUE_GET_PTR(module_val).cast()).ok_or(Error::Unknown)?
-        };
-        unsafe { Ok(Module::from_ptr(ctx, module_ptr)) }
+        unsafe { Self::from_owned_value(ctx, module_val) }
     }
 
     /// Declare a rust native module but don't evaluate it.
@@ -292,6 +307,7 @@ impl<'js> Module<'js, Declared> {
         let decl = Declarations(m);
         D::declare(&decl)?;
 
+        unsafe { decl.0.resolve()? };
         Ok(decl.0)
         //Ok(())
     }
@@ -347,9 +363,7 @@ impl<'js> Module<'js, Declared> {
         };
         let module = ctx.handle_exception(module)?;
         debug_assert_eq!(qjs::JS_TAG_MODULE, unsafe { qjs::JS_VALUE_GET_TAG(module) });
-        let module_ptr =
-            unsafe { NonNull::new(qjs::JS_VALUE_GET_PTR(module).cast()).ok_or(Error::Unknown)? };
-        unsafe { Ok(Module::from_ptr(ctx, module_ptr)) }
+        unsafe { Self::from_owned_value(ctx, module) }
     }
 
     /// Load a module from a raw module loading function.
@@ -368,7 +382,11 @@ impl<'js> Module<'js, Declared> {
         let name = CString::new(name)?;
         let ptr = (load_fn)(ctx.as_ptr(), name.as_ptr().cast());
         let ptr = NonNull::new(ptr).ok_or(Error::Exception)?;
-        unsafe { Ok(Module::from_ptr(ctx, ptr)) }
+        unsafe {
+            let module = Module::from_ptr(ctx, ptr);
+            module.resolve()?;
+            Ok(module)
+        }
     }
 
     /// Evaluate the module.
@@ -433,7 +451,12 @@ impl<'js> Module<'js, Declared> {
             let base_name_c_str =
                 qjs::JS_AtomToCStringLen(ctx.as_ptr(), null_mut(), base_name.atom);
 
-            let res = qjs::JS_LoadModule(ctx.as_ptr(), base_name_c_str, specifier.as_ptr());
+            let res = qjs::JS_LoadModule(
+                ctx.as_ptr(),
+                base_name_c_str,
+                specifier.as_ptr(),
+                qjs::JS_UNDEFINED,
+            );
 
             qjs::JS_FreeCString(ctx.as_ptr(), base_name_c_str);
 

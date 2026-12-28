@@ -177,8 +177,6 @@ pub enum PredefinedAtom {
     Apply = qjs::JS_ATOM_apply as u32,
     /// "join"
     Join = qjs::JS_ATOM_join as u32,
-    /// "concat"
-    Concat = qjs::JS_ATOM_concat as u32,
     /// "split"
     Split = qjs::JS_ATOM_split as u32,
     /// "construct"
@@ -394,6 +392,8 @@ pub enum PredefinedAtom {
     URIError = qjs::JS_ATOM_URIError as u32,
     /// "InternalError"
     InternalError = qjs::JS_ATOM_InternalError as u32,
+    /// "DOMException"
+    DOMException = qjs::JS_ATOM_DOMException as u32,
     /// "Symbol.asyncIterator"
     SymbolAsyncIterator = qjs::JS_ATOM_Symbol_asyncIterator as u32,
     /// "Symbol.iterator"
@@ -527,7 +527,6 @@ impl PredefinedAtom {
             PredefinedAtom::DefineProperties => "defineProperties",
             PredefinedAtom::Apply => "apply",
             PredefinedAtom::Join => "join",
-            PredefinedAtom::Concat => "concat",
             PredefinedAtom::Split => "split",
             PredefinedAtom::Construct => "construct",
             PredefinedAtom::GetPrototypeOf => "getPrototypeOf",
@@ -636,6 +635,7 @@ impl PredefinedAtom {
             PredefinedAtom::TypeError => "TypeError",
             PredefinedAtom::URIError => "URIError",
             PredefinedAtom::InternalError => "InternalError",
+            PredefinedAtom::DOMException => "DOMException",
             PredefinedAtom::SymbolAsyncIterator => "Symbol.asyncIterator",
             PredefinedAtom::SymbolIterator => "Symbol.iterator",
             PredefinedAtom::SymbolMatch => "Symbol.match",
@@ -745,7 +745,6 @@ mod test {
             PredefinedAtom::DefineProperties,
             PredefinedAtom::Apply,
             PredefinedAtom::Join,
-            PredefinedAtom::Concat,
             PredefinedAtom::Split,
             PredefinedAtom::Construct,
             PredefinedAtom::GetPrototypeOf,
@@ -850,6 +849,7 @@ mod test {
             PredefinedAtom::TypeError,
             PredefinedAtom::URIError,
             PredefinedAtom::InternalError,
+            PredefinedAtom::DOMException,
             PredefinedAtom::SymbolAsyncIterator,
             PredefinedAtom::SymbolIterator,
             PredefinedAtom::SymbolMatch,

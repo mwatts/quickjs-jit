@@ -1,7 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
+index 868c9c3..8f7cf4f 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -316,6 +316,20 @@
+@@ -384,6 +384,20 @@ struct JSRuntime {
  
      JSInterruptHandler *interrupt_handler;
      void *interrupt_opaque;
@@ -22,7 +23,7 @@ diff --git a/quickjs.c b/quickjs.c
  
      JSPromiseHook *promise_hook;
      void *promise_hook_opaque;
-@@ -9506,6 +9520,10 @@
+@@ -9943,6 +9957,10 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
  
  static JSValue JS_ThrowStackOverflow(JSContext *ctx)
  {
@@ -33,7 +34,7 @@ diff --git a/quickjs.c b/quickjs.c
      return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
  }
  
-@@ -9591,6 +9609,13 @@
+@@ -10028,6 +10046,13 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
  {
      JSRuntime *rt = ctx->rt;
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
@@ -45,9 +46,9 @@ diff --git a/quickjs.c b/quickjs.c
 +    }
 +#endif
      if (rt->interrupt_handler) {
-         if (rt->interrupt_handler(rt, rt->interrupt_opaque)) {
+         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
              JS_ThrowInterrupted(ctx);
-@@ -68276,3 +68301,157 @@
+@@ -69877,3 +69902,157 @@ uintptr_t js_std_cmd(int cmd, ...) {
  #undef malloc
  #undef free
  #undef realloc
@@ -158,7 +159,7 @@ diff --git a/quickjs.c b/quickjs.c
 +    }
 +    nc->budget = JS_INTERRUPT_COUNTER_INIT;
 +    if (rt->interrupt_handler &&
-+        rt->interrupt_handler(rt, rt->interrupt_opaque)) {
++        rt->interrupt_handler(nc->ctx, rt->interrupt_opaque)) {
 +        rt->jit_interrupt_pending = true;
 +        nc->flags |= JS_JIT_NATIVE_CALL_INTERRUPT_DUE;
 +        nc->budget = 0;

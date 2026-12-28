@@ -1,6 +1,6 @@
 [package]
 name = "quickjs-jit-core"
-version = "0.12.11"
+version = "0.15.3"
 authors = ["Mees Delzenne <mees.delzenne@gmail.com>", "K. <kayo@illumium.org>"]
 edition = "2021"
 license = "MIT"
@@ -8,7 +8,7 @@ readme = "README.md"
 description = "Core bindings for the quickjs-jit distribution"
 keywords = ["quickjs", "ecmascript", "javascript", "es6", "es2020"]
 categories = ["api-bindings"]
-repository = "https://github.com/longbridge/rquickjs.git"
+repository = "https://github.com/longbridge/quickjs-jit"
 
 [lib]
 name = "rquickjs_core"
@@ -112,6 +112,12 @@ dump-read-object = ["rquickjs-sys/dump-read-object"]
 
 # Disable QuickJS for faster performance
 disable-assertions = ["rquickjs-sys/disable-assertions"]
+
+# Collect the young objects alone between full garbage collections: cyclic
+# garbage that dies young no longer costs a walk over the whole heap
+young-gc = ["rquickjs-sys/young-gc"]
+# Run a young collection at nearly every object allocation, for tests
+young-gc-stress = ["young-gc", "rquickjs-sys/young-gc-stress"]
 
 # Enable compilation tests
 compile-tests = []

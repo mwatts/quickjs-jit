@@ -1,0 +1,234 @@
+diff --git a/quickjs.c b/quickjs.c
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -811,6 +811,7 @@
+     bool is_weak; /* true if WeakSet/WeakMap */
+     struct list_head records; /* list of JSMapRecord.link */
+     uint32_t record_count;
++    uint32_t hash_shift; /* 32 - log2(hash_size) */
+     struct list_head *hash_table;
+     uint32_t hash_size; /* must be a power of two */
+     uint32_t record_count_threshold; /* count at which a hash table
+@@ -4650,17 +4651,26 @@
+     return h;
+ }
+ 
+-static uint32_t hash_string_rope(JSValueConst val, uint32_t h)
++static uint32_t hash_string_rope_chars(JSValueConst val, uint32_t h)
+ {
+     if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING) {
+-        return hash_string(JS_VALUE_GET_STRING(val), h);
++        JSString *p = JS_VALUE_GET_STRING(val);
++        /* without the length that hash_string() mixes in */
++        return hash_string(p, h) ^ hash32(p->len);
+     } else {
+         JSStringRope *r = JS_VALUE_GET_STRING_ROPE(val);
+-        h = hash_string_rope(r->left, h);
+-        return hash_string_rope(r->right, h);
++        h = hash_string_rope_chars(r->left, h);
++        return hash_string_rope_chars(r->right, h);
+     }
+ }
+ 
++/* The same hash as the flat string with these characters. */
++static uint32_t hash_string_rope(JSValueConst val, uint32_t h)
++{
++    return hash_string_rope_chars(val, h) ^
++        hash32(JS_VALUE_GET_STRING_ROPE(val)->len);
++}
++
+ static __maybe_unused void JS_DumpString(JSRuntime *rt, JSString *p)
+ {
+     int i, c, sep;
+@@ -59125,6 +59135,7 @@
+     s->is_weak = is_weak;
+     JS_SetOpaqueInternal(obj, s);
+     s->hash_size = 1;
++    s->hash_shift = 32;
+     s->hash_table = js_malloc(ctx, sizeof(s->hash_table[0]) * s->hash_size);
+     if (!s->hash_table)
+         goto fail;
+@@ -59229,11 +59240,18 @@
+     return safe_const(map_normalize_key(ctx, unsafe_unconst(key)));
+ }
+ 
+-/* XXX: better hash ? */
+-static uint32_t map_hash_key(JSContext *ctx, JSValueConst key)
++/* Return the index of the bucket of 'key'. The low bits of a hash select it,
++   and a multiplication never moves anything into those, so they have to be good
++   before it: a pointer and the double of a small integer both end in zeros. An
++   integer therefore selects a bucket by its value, and an address by the high
++   bits of its product with the golden ratio, as in hash32(). */
++static uint32_t map_hash_bucket(JSContext *ctx, JSMapState *s,
++                                JSValueConst key)
+ {
+     uint32_t tag = JS_VALUE_GET_NORM_TAG(key);
+     uint32_t h;
++    int32_t n;
++    uint64_t mask;
+     double d;
+     JSFloat64Union u;
+     JSBigInt *r;
+@@ -59247,14 +59265,20 @@
+         break;
+     case JS_TAG_STRING_ROPE:
+         h = hash_string_rope(key, 0);
++        tag = JS_TAG_STRING;
+         break;
+     case JS_TAG_OBJECT:
+     case JS_TAG_SYMBOL:
+-        h = (uintptr_t)JS_VALUE_GET_PTR(key) * 3163;
+-        break;
++        h = hash32((uintptr_t)JS_VALUE_GET_PTR(key) ^ ctx->hash_seed ^ tag);
++        return (uint64_t)h >> s->hash_shift;
+     case JS_TAG_INT:
+-        d = JS_VALUE_GET_INT(key);
+-        goto hash_float64;
++        n = JS_VALUE_GET_INT(key);
++    hash_int:
++        /* consecutive integers get a bucket each, and the bits above the mask
++           shift that bucket, which spreads multiples of a power of two */
++        mask = s->hash_size - 1;
++        h = ((n & ~mask) * 0x9e3779b97f4a7c15) >> (s->hash_shift + 31);
++        return (h + n + ctx->hash_seed) & mask;
+     case JS_TAG_SHORT_BIG_INT:
+         d = JS_VALUE_GET_SHORT_BIG_INT(key);
+         goto hash_float64;
+@@ -59268,32 +59292,51 @@
+         if (isnan(d))
+             d = NAN;
+     hash_float64:
++        /* the same number has the same bucket in both representations */
++        if (d >= INT32_MIN && d <= INT32_MAX) {
++            n = (int32_t)d;
++            if (n == d)
++                goto hash_int;
++        }
+         u.d = d;
+-        h = (u.u32[0] ^ u.u32[1]) * 3163;
+-        tag = JS_TAG_FLOAT64;
+-        break;
++        /* the same for each half of the double */
++        mask = s->hash_size - 1;
++        mask |= mask << 32;
++        h = ((u.u64 & ~mask) * 0x9e3779b97f4a7c15) >> (s->hash_shift + 31);
++        h += u.u32[0] ^ u.u32[1] ^ ctx->hash_seed;
++        return h & (s->hash_size - 1);
+     default:
+         h = 0;
+         break;
+     }
+-    return h ^ ctx->hash_seed ^ hash32(tag);
++    return (h ^ ctx->hash_seed ^ hash32(tag)) & (s->hash_size - 1);
+ }
+ 
+-static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
+-                                    JSValueConst key)
++/* 'h' is map_hash_bucket(ctx, s, key) */
++static JSMapRecord *map_find_record_at(JSContext *ctx, JSMapState *s,
++                                       JSValueConst key, uint32_t h)
+ {
+     struct list_head *el;
+     JSMapRecord *mr;
+-    uint32_t h;
+-    h = map_hash_key(ctx, key) & (s->hash_size - 1);
++
+     list_for_each(el, &s->hash_table[h]) {
+         mr = list_entry(el, JSMapRecord, hash_link);
++        /* the same bits are the same key, NaN included */
++        if (JS_VALUE_GET_TAG(mr->key) == JS_VALUE_GET_TAG(key) &&
++            JS_VALUE_GET_PTR(mr->key) == JS_VALUE_GET_PTR(key))
++            return mr;
+         if (js_same_value_zero(ctx, mr->key, key))
+             return mr;
+     }
+     return NULL;
+ }
+ 
++static JSMapRecord *map_find_record(JSContext *ctx, JSMapState *s,
++                                    JSValueConst key)
++{
++    return map_find_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
++}
++
+ static void map_hash_resize(JSContext *ctx, JSMapState *s)
+ {
+     uint32_t new_hash_size, i, h;
+@@ -59313,15 +59356,16 @@
+     for(i = 0; i < new_hash_size; i++)
+         init_list_head(&new_hash_table[i]);
+ 
++    s->hash_table = new_hash_table;
++    s->hash_size = new_hash_size;
++    s->hash_shift = clz32(new_hash_size) + 1;
+     list_for_each(el, &s->records) {
+         mr = list_entry(el, JSMapRecord, link);
+         if (!mr->empty) {
+-            h = map_hash_key(ctx, mr->key) & (new_hash_size - 1);
++            h = map_hash_bucket(ctx, s, mr->key);
+             list_add_tail(&mr->hash_link, &new_hash_table[h]);
+         }
+     }
+-    s->hash_table = new_hash_table;
+-    s->hash_size = new_hash_size;
+     s->record_count_threshold = new_hash_size * 2;
+ }
+ 
+@@ -59346,10 +59390,10 @@
+         return NULL; // pacify compiler
+ }
+ 
+-static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+-                                   JSValueConst key)
++/* 'h' is map_hash_bucket(ctx, s, key) */
++static JSMapRecord *map_add_record_at(JSContext *ctx, JSMapState *s,
++                                      JSValueConst key, uint32_t h)
+ {
+-    uint32_t h;
+     JSMapRecord *mr;
+ 
+     mr = js_malloc(ctx, sizeof(*mr));
+@@ -59371,7 +59415,6 @@
+     } else {
+         mr->key = js_dup(key);
+     }
+-    h = map_hash_key(ctx, key) & (s->hash_size - 1);
+     list_add_tail(&mr->hash_link, &s->hash_table[h]);
+     list_add_tail(&mr->link, &s->records);
+     s->record_count++;
+@@ -59381,6 +59424,12 @@
+     return mr;
+ }
+ 
++static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
++                                   JSValueConst key)
++{
++    return map_add_record_at(ctx, s, key, map_hash_bucket(ctx, s, key));
++}
++
+ /* Remove the weak reference from the object weak
+    reference list. we don't use a doubly linked list to
+    save space, assuming a given object has few weak
+@@ -59440,6 +59489,7 @@
+     JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
+     JSMapRecord *mr;
+     JSValueConst key, value;
++    uint32_t h;
+     int is_set;
+ 
+     if (!s)
+@@ -59452,11 +59502,12 @@
+         value = JS_UNDEFINED;
+     else
+         value = argv[1];
+-    mr = map_find_record(ctx, s, key);
++    h = map_hash_bucket(ctx, s, key);
++    mr = map_find_record_at(ctx, s, key, h);
+     if (mr) {
+         JS_FreeValue(ctx, mr->value);
+     } else {
+-        mr = map_add_record(ctx, s, key);
++        mr = map_add_record_at(ctx, s, key, h);
+         if (!mr)
+             return JS_EXCEPTION;
+     }

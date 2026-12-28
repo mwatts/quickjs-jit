@@ -23,6 +23,91 @@ mod quickjs_patch;
 const WASI_SDK_VERSION_MAJOR: usize = 24;
 const WASI_SDK_VERSION_MINOR: usize = 0;
 
+/// Prefix for the global C symbols of `libquickjs.a` outside QuickJS's `JS_`
+/// namespace.
+///
+/// QuickJS gives its allocator helpers, regexp engine, Unicode tables and
+/// number formatting plain names such as `js_malloc`, `lre_exec` or `u32toa`.
+/// Other C libraries linked into the same binary use the same names (MuJS
+/// exports `js_malloc`, `js_realloc`, `js_free` and `js_strdup` with other
+/// signatures), and the linker then binds QuickJS's calls to the other
+/// library's definitions without any error. Each name in [`PREFIXED_SYMBOLS`]
+/// is renamed with a `-D<name>=qjsjit_<name>` define, and the Rust bindings
+/// link the renamed functions through `#[link_name]`, so the Rust names stay.
+/// `sys/tests/symbol_prefix.rs` checks that no other plain global remains in
+/// the archive built for the test's target and features.
+const SYMBOL_PREFIX: &str = "qjsjit_";
+
+const PREFIXED_SYMBOLS: &[&str] = &[
+    "cr_copy",
+    "cr_free",
+    "cr_init",
+    "cr_invert",
+    "cr_op",
+    "cr_op1",
+    "cr_realloc",
+    "cr_regexp_canonicalize",
+    "i32toa",
+    "i64toa",
+    "i64toa_radix",
+    "js_atod",
+    "js_calloc",
+    "js_calloc_rt",
+    "js_dtoa",
+    "js_dtoa_max_len",
+    "js_free",
+    "js_free_rt",
+    "js_malloc",
+    "js_malloc_rt",
+    "js_malloc_usable_size",
+    "js_malloc_usable_size_rt",
+    "js_mallocz",
+    "js_mallocz_rt",
+    "js_parse_error",
+    "js_realloc",
+    "js_realloc_rt",
+    "js_std_cmd",
+    "js_strdup",
+    "js_string_codePointRange",
+    "js_strndup",
+    "lre_canonicalize",
+    "lre_case_conv",
+    "lre_check_bytecode",
+    "lre_check_stack_overflow",
+    "lre_check_timeout",
+    "lre_compile",
+    "lre_ctype_bits",
+    "lre_exec",
+    "lre_get_alloc_count",
+    "lre_get_capture_count",
+    "lre_get_flags",
+    "lre_get_groupnames",
+    "lre_id_continue_table_ascii",
+    "lre_id_start_table_ascii",
+    "lre_is_case_ignorable",
+    "lre_is_cased",
+    "lre_is_id_continue",
+    "lre_is_id_start",
+    "lre_is_space_non_ascii",
+    "lre_is_white_space",
+    "lre_parse_escape",
+    "lre_realloc",
+    "qjsc_builtin_array_fromasync",
+    "qjsc_builtin_array_fromasync_size",
+    "qjsc_builtin_iterator_zip",
+    "qjsc_builtin_iterator_zip_keyed",
+    "qjsc_builtin_iterator_zip_keyed_size",
+    "qjsc_builtin_iterator_zip_size",
+    "u32toa",
+    "u64toa",
+    "u64toa_radix",
+    "unicode_general_category",
+    "unicode_normalize",
+    "unicode_prop",
+    "unicode_script",
+    "unicode_sequence_prop",
+];
+
 #[cfg(feature = "jit-abi")]
 #[derive(Debug)]
 struct JitOpcode {
@@ -63,8 +148,17 @@ fn hash_u64(mut hash: u64, mut value: u64) -> u64 {
 }
 
 #[cfg(feature = "jit-abi")]
-fn preprocess(expansion_source: &Path, src_dir: &Path, description: &str) -> String {
-    let compiler = cc::Build::new().get_compiler();
+fn preprocess(
+    expansion_source: &Path,
+    src_dir: &Path,
+    target_cflags: &[String],
+    description: &str,
+) -> String {
+    let mut build = cc::Build::new();
+    for flag in target_cflags {
+        build.flag(flag);
+    }
+    let compiler = build.get_compiler();
     // `cc::Tool` carries the Visual Studio environment discovered by `cc`
     // (notably INCLUDE, LIB, PATH and LIBPATH).  Reconstructing a Command from
     // only its executable and arguments drops that environment, so cl.exe
@@ -96,7 +190,7 @@ fn preprocess(expansion_source: &Path, src_dir: &Path, description: &str) -> Str
 }
 
 #[cfg(feature = "jit-abi")]
-fn generate_jit_opcode_metadata(src_dir: &Path, out_dir: &Path) {
+fn generate_jit_opcode_metadata(src_dir: &Path, out_dir: &Path, target_cflags: &[String]) {
     let expansion_source = out_dir.join("quickjs-jit-opcode-expand.c");
     fs::write(
         &expansion_source,
@@ -109,7 +203,7 @@ fn generate_jit_opcode_metadata(src_dir: &Path, out_dir: &Path) {
     )
     .expect("write QuickJS opcode expansion source");
 
-    let expanded = preprocess(&expansion_source, src_dir, "opcode");
+    let expanded = preprocess(&expansion_source, src_dir, target_cflags, "opcode");
 
     let formats: Vec<String> = macro_invocations(&expanded, "QJSJIT_FORMAT")
         .map(|format| format.trim().to_owned())
@@ -180,7 +274,7 @@ fn generate_jit_opcode_metadata(src_dir: &Path, out_dir: &Path) {
 }
 
 #[cfg(feature = "jit-abi")]
-fn generate_jit_helper_metadata(src_dir: &Path, out_dir: &Path) {
+fn generate_jit_helper_metadata(src_dir: &Path, out_dir: &Path, target_cflags: &[String]) {
     let expansion_source = out_dir.join("quickjs-jit-helper-expand.c");
     fs::write(
         &expansion_source,
@@ -197,7 +291,7 @@ QJSJIT_HELPER_LIST(QJSJIT_EMIT)
 "#,
     )
     .expect("write QuickJS helper expansion source");
-    let expanded = preprocess(&expansion_source, src_dir, "helper");
+    let expanded = preprocess(&expansion_source, src_dir, target_cflags, "helper");
 
     let ownership = |value: &str| match value.trim() {
         "NONE" => 0,
@@ -409,6 +503,8 @@ fn main() {
         "dump-promise",
         "dump-read-object",
         "disable-assertions",
+        "young-gc",
+        "young-gc-stress",
         "jit-abi",
     ];
 
@@ -457,6 +553,15 @@ fn main() {
     #[cfg(feature = "disable-assertions")]
     defines.push(("NDEBUG".into(), None));
 
+    #[cfg(feature = "young-gc")]
+    defines.push(("CONFIG_YOUNG_GC".into(), Some("1")));
+    // A young collection at nearly every object allocation, for tests.
+    #[cfg(feature = "young-gc-stress")]
+    {
+        defines.push(("JS_GC_YOUNG_MIN".into(), Some("1")));
+        defines.push(("JS_GC_YOUNG_MAX".into(), Some("1")));
+    }
+
     #[cfg(feature = "jit-abi")]
     defines.push(("CONFIG_JIT_ABI".into(), Some("1")));
     #[cfg(feature = "jit-test-support")]
@@ -469,6 +574,11 @@ fn main() {
     builder
         .extra_warnings(false)
         .flag_if_supported("-Wno-implicit-const-int-float-conversion")
+        // cc builds with -fPIC, which on ELF lets every exported QuickJS
+        // function be interposed: GCC then stops inlining and calls them
+        // through the PLT. The library is linked statically, so nothing
+        // interposes; this restores the plain qjs speed (~8% on nbody).
+        .flag_if_supported("-fno-semantic-interposition")
         //.flag("-Wno-array-bounds")
         //.flag("-Wno-format-truncation")
         ;
@@ -498,23 +608,53 @@ fn main() {
 
     let mut bindgen_cflags = vec![];
 
+    // Flags this target needs on every C compiler run: the QuickJS build and
+    // the jit-abi preprocessor runs. They go through `cc::Build::flag` rather
+    // than into the `CFLAGS` environment variable, so the user's `CFLAGS`
+    // (and `CFLAGS_<target>`, `TARGET_CFLAGS`) still reach the compiler; cc
+    // appends those after these, so they can also override them.
+    let mut target_cflags: Vec<String> = vec![];
+
     if target_os == "windows" {
         if target_env == "msvc" {
-            env::set_var(
-                "CFLAGS",
-                "/DWIN32_LEAN_AND_MEAN /std:c11 /experimental:c11atomics",
+            target_cflags.extend(
+                [
+                    "/DWIN32_LEAN_AND_MEAN",
+                    "/std:c11",
+                    "/experimental:c11atomics",
+                ]
+                .map(String::from),
             );
+            // Without a user `CFLAGS`, cc would add `-W4`, which reports about
+            // 1,500 warnings in the QuickJS sources. The user's `CFLAGS` come
+            // later on the command line and can turn warnings back on.
+            builder.warnings(false);
         } else {
-            env::set_var("CFLAGS", "-DWIN32_LEAN_AND_MEAN -std=c11");
+            target_cflags.extend(["-DWIN32_LEAN_AND_MEAN", "-std=c11"].map(String::from));
         }
     }
 
-    if target_os == "wasi" {
+    // wasm32-unknown-unknown takes the same emscripten-flavoured config as
+    // wasi, but ships no libc: headers and the prebuilt libc.a come from
+    // vendor/wasi-libc (see scripts/vendor-wasm-libc.sh), and the OS tail
+    // (clock, stdio, abort) is supplied by wasm-shim/shim.c.
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let is_wasm_unknown = target_arch == "wasm32" && target_os == "unknown";
+
+    if target_os == "wasi" || is_wasm_unknown {
         // pretend we're emscripten - there are already ifdefs that match
         // also, wasi doesn't ahve FE_DOWNWARD or FE_UPWARD
         defines.push(("EMSCRIPTEN".into(), Some("1")));
         defines.push(("FE_DOWNWARD".into(), Some("0")));
         defines.push(("FE_UPWARD".into(), Some("0")));
+    }
+
+    if is_wasm_unknown {
+        println!("cargo:rerun-if-changed=vendor/wasi-libc/include");
+        let vendor_include = vendor_dir("vendor/wasi-libc/include");
+        let flag = format!("-isystem{}", vendor_include.display());
+        builder.flag(&flag);
+        bindgen_cflags.push(flag);
     }
 
     for file in source_files
@@ -543,15 +683,19 @@ fn main() {
             "--sysroot={}",
             wasi_sdk_path.join("share/wasi-sysroot").display()
         );
-        env::set_var("CFLAGS", &sysroot);
+        target_cflags.push(sysroot.clone());
         bindgen_cflags.push(sysroot);
     }
 
-    #[cfg(feature = "jit-abi")]
-    generate_jit_opcode_metadata(out_dir, out_dir);
+    for flag in &target_cflags {
+        builder.flag(flag);
+    }
 
     #[cfg(feature = "jit-abi")]
-    generate_jit_helper_metadata(out_dir, out_dir);
+    generate_jit_opcode_metadata(out_dir, out_dir, &target_cflags);
+
+    #[cfg(feature = "jit-abi")]
+    generate_jit_helper_metadata(out_dir, out_dir, &target_cflags);
 
     // generating bindings
     bindgen(
@@ -564,12 +708,49 @@ fn main() {
     for (name, value) in &defines {
         builder.define(name, *value);
     }
+    for name in PREFIXED_SYMBOLS {
+        builder.define(name, format!("{SYMBOL_PREFIX}{name}").as_str());
+    }
 
     for src in &source_files {
         builder.file(out_dir.join(src));
     }
 
+    if is_wasm_unknown {
+        // The shim goes into libquickjs.a rather than its own archive: lld
+        // resolves an archive to a fixpoint, so every definition here is
+        // picked up before libc.a is reached and the matching libc.a member
+        // (and whatever WASI import it would have needed) is never
+        // extracted.
+        println!("cargo:rerun-if-changed=wasm-shim/shim.c");
+        builder.file("wasm-shim/shim.c");
+    }
+
     builder.compile("libquickjs.a");
+
+    // Emitted after `compile` so `-lquickjs` precedes `-lc` on the link line.
+    if is_wasm_unknown {
+        println!("cargo:rerun-if-changed=vendor/wasi-libc/lib/libc.a");
+        let vendor_lib = vendor_dir("vendor/wasi-libc/lib");
+        println!("cargo:rustc-link-search=native={}", vendor_lib.display());
+        println!("cargo:rustc-link-lib=static=c");
+    }
+}
+
+/// Absolute path of a directory inside this crate.
+///
+/// Not `canonicalize`: on Windows that returns a verbatim `\\?\C:\...` path,
+/// and clang, given `-isystem\\?\C:\...`, finds `stdlib.h` but not the
+/// `bits/alltypes.h` it includes, because a verbatim path takes no `/`.
+fn vendor_dir(relative: &str) -> PathBuf {
+    let dir = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join(relative);
+    if !dir.is_dir() {
+        panic!(
+            "{} is missing; run scripts/vendor-wasm-libc.sh",
+            dir.display()
+        );
+    }
+    dir
 }
 
 fn feature_to_cargo(name: impl AsRef<str>) -> String {
@@ -617,6 +798,96 @@ where
         ),
     )
     .unwrap();
+}
+
+/// bindgen numbers anonymous enums (`_bindgen_ty_N`) in the order it meets them,
+/// system headers included, so the JIT ABI's anonymous enums would be named
+/// differently per target: name them after their first constant instead.
+#[cfg(feature = "bindgen")]
+fn name_anonymous_jit_enums(bindings: &str) -> String {
+    let mut out = bindings.to_owned();
+    for line in bindings.lines() {
+        let Some(anonymous) = line
+            .strip_prefix("pub type ")
+            .and_then(|rest| rest.split_once(" = "))
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("_bindgen_ty_"))
+        else {
+            continue;
+        };
+        let typed = format!(": {anonymous} = ");
+        let first = bindings
+            .lines()
+            .filter_map(|line| line.strip_prefix("pub const "))
+            .find_map(|line| line.split_once(&typed).map(|(constant, _)| constant));
+        if let Some(first) = first.filter(|first| first.starts_with("JS_JIT_")) {
+            let name = format!("JSJitAnonymousEnum_{first}");
+            out = out.replace(&typed, &format!(": {name} = ")).replace(
+                &format!("pub type {anonymous} = "),
+                &format!("pub type {name} = "),
+            );
+        }
+    }
+    out
+}
+
+/// MSVC gives every C enum the type `int`, other compilers give an enum without
+/// negative values `unsigned int`: declare those enums as the latter on MSVC too,
+/// so every bundled target has the same Rust declarations (the values and the
+/// size are the same).
+#[cfg(feature = "bindgen")]
+fn unsigned_enums(bindings: &str) -> String {
+    let signed: Vec<&str> = bindings
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("pub type ")?
+                .strip_suffix(" = ::core::ffi::c_int;")
+        })
+        .collect();
+    let mut out = bindings.to_owned();
+    for name in signed {
+        let typed = format!(": {name} = ");
+        let mut values = bindings
+            .lines()
+            .filter(|line| line.starts_with("pub const ") && line.contains(&typed))
+            .map(|line| {
+                line.rsplit(" = ")
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(';')
+            });
+        let mut any = false;
+        if values.all(|value| {
+            any = true;
+            !value.starts_with('-')
+        }) && any
+        {
+            out = out.replace(
+                &format!("pub type {name} = ::core::ffi::c_int;"),
+                &format!("pub type {name} = ::core::ffi::c_uint;"),
+            );
+        }
+    }
+    out
+}
+
+/// Links the bindings of the functions in [`PREFIXED_SYMBOLS`] to their
+/// renamed C symbols. Bindgen reads the header without the renaming defines,
+/// so the Rust items and `JSMallocFunctions` fields keep the QuickJS names.
+#[cfg(feature = "bindgen")]
+#[derive(Debug)]
+struct PrefixedLinkNames;
+
+#[cfg(feature = "bindgen")]
+impl bindgen_rs::callbacks::ParseCallbacks for PrefixedLinkNames {
+    fn generated_link_name_override(
+        &self,
+        item: bindgen_rs::callbacks::ItemInfo<'_>,
+    ) -> Option<String> {
+        PREFIXED_SYMBOLS
+            .contains(&item.name)
+            .then(|| format!("{SYMBOL_PREFIX}{}", item.name))
+    }
 }
 
 #[cfg(feature = "bindgen")]
@@ -684,7 +955,8 @@ where
         .allowlist_var("QJSJIT.*")
         .opaque_type("FILE")
         .blocklist_type("FILE")
-        .blocklist_function("JS_DumpMemoryUsage");
+        .blocklist_function("JS_DumpMemoryUsage")
+        .parse_callbacks(Box::new(PrefixedLinkNames));
 
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "wasi" {
         builder = builder.clang_arg("-fvisibility=default");
@@ -694,9 +966,15 @@ where
 
     let bindings_file = out_dir.join("bindings.rs");
 
-    bindings
-        .write_to_file(&bindings_file)
-        .expect("Couldn't write bindings");
+    // Bindgen marks an overridden link name with `\u{1}` (use verbatim). Drop
+    // it so rustc adds the platform's symbol prefix, such as `_` on Apple.
+    // `TokenStream` printing writes `# [link_name = ...]` with a space, so
+    // match the marker by itself rather than the whole attribute.
+    let mut text = strip_verbatim_link_names(&name_anonymous_jit_enums(&bindings.to_string()));
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        text = unsigned_enums(&text);
+    }
+    fs::write(&bindings_file, text).expect("Couldn't write bindings");
 
     // Special case to support bundled bindings
     if env::var("CARGO_FEATURE_UPDATE_BINDINGS").is_ok() {
@@ -706,4 +984,14 @@ where
         let dest_file = format!("{}.rs", env::var("TARGET").unwrap());
         fs::copy(&bindings_file, dest_dir.join(dest_file)).unwrap();
     }
+}
+
+/// Remove bindgen's `\u{1}` verbatim marker from prefixed link names, and the
+/// `_` it adds on Apple targets, so rustc adds the platform prefix once. Match
+/// from `link_name` because the attribute may print as `#[` or `# [`.
+#[cfg(feature = "bindgen")]
+fn strip_verbatim_link_names(text: &str) -> String {
+    let plain = format!("link_name = \"{SYMBOL_PREFIX}");
+    text.replace(&format!("link_name = \"\\u{{1}}_{SYMBOL_PREFIX}"), &plain)
+        .replace(&format!("link_name = \"\\u{{1}}{SYMBOL_PREFIX}"), &plain)
 }

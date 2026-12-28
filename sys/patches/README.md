@@ -3,6 +3,15 @@
 Patches in this directory are applied in lexical order to the public QuickJS
 submodule baseline after its sources are copied into Cargo's `OUT_DIR`.
 
+The baseline is quickjs-ng `d7215b0` (v0.18.0). It was `0fdea21` (v0.16.2 plus
+26 commits, the revision rquickjs 0.14.0 pins) until the patches were rebased
+onto v0.18.0; that rebase applied textually and only 0029 needed a change
+(0.18 passes `JSContext *` to `JSInterruptHandler`). The patches were written against v0.15.1 (`fd0a021`) and
+rebased onto it one by one; `0033-quickjs-ng-0.16.patch` holds what 0.16 needs
+beyond the textual rebase (see below). Regenerate this directory and the
+fingerprints in `build_support/patch.rs` from a branch of `sys/quickjs` with
+one commit per patch with `scripts/regen-quickjs-patches.py BRANCH`.
+
 `0001-rquickjs-jit.patch` is generated from quickjs-ng v0.15.1 (`fd0a021`)
 through the reviewed rquickjs JIT integration commits ending at `eb389a3`.
 `0002-runtime-feedback.patch` adds the versioned runtime type-feedback ABI and
@@ -196,20 +205,200 @@ The patch also fixes an upstream `js_array_push` fast path that appended at
 `length` when a fast array kept `count < length` after `length` grew, leaving
 uninitialized element slots (a crash in the unmodified interpreter).
 
-`0033-map-hash-mix.patch` backports quickjs-ng PR #1815 by Gabriel Elkind
-(pixelpax), https://github.com/quickjs-ng/quickjs/pull/1815, which is not in
-a quickjs-ng release yet. `map_hash_key` hashes an object or symbol key as
-its address times 3163 and a number as `(lo ^ hi) * 3163` over its double,
-and the bucket is the low bits of that hash. Heap pointers are 16-byte
-aligned, so object and symbol keys use at most 1 bucket in 16; integers below
-2048 all land in one bucket. The patch runs both hashes through the lowbias32
-finalizer, a bijection on `uint32_t`, before the tag is mixed in. Equality is
-still `js_same_value_zero` and iteration still follows the record list, so
-only bucket placement changes. Drop this patch when the baseline moves to a
-quickjs-ng release that contains #1815.
-
 The build accepts only the patch names and byte digests listed in
 `build_support/patch.rs`, then verifies the complete patched source manifest.
 Keeping the baseline and patch separate makes
 upstream QuickJS upgrades an explicit rebase instead of requiring an
 unpublished submodule commit.
+
+`0033-quickjs-ng-0.16.patch` adapts the patch set to quickjs-ng 0.16's arena
+allocator, which moved every reference count (and GC type and mark) out of the
+object into the allocator block header four bytes before the payload
+(`js_rc()`): the inline-refcount layout now pins that negative offset, and
+the JIT's code generator uses it (`REF_COUNT_OFFSET`). Shape properties follow
+the hash table (`get_shape_prop()`), so the shape-retention and object
+fast-path helpers address them through it, and the shape generation field sits
+before the trailing hash table. The source revision in the ABI identity is
+`0fdea21`. The rebase itself kept array feedback ahead of 0.16's new
+`get_array_el` fast path and took upstream's fix for appending to a fast array
+whose `length` grew (the same fix `0032` carried).
+
+`0034-portable-slot-none.patch` spells `JS_JIT_SLOT_NONE` as the literal
+`0xFFFFFFFFu`: MSVC's `UINT32_MAX` (`0xffffffffui32`) is not an expression
+bindgen evaluates, so bindings generated on Windows lost the constant.
+
+`0035-array-find-interrupt.patch` backports quickjs-ng #1826 (`e22ce4d`):
+`js_array_find` (`find`, `findIndex`, `findLast`, `findLastIndex`) released
+each iteration's element without clearing `val`, so an interrupt at the next
+iteration's `js_poll_interrupts` released that element a second time. An
+element only arrays held was then freed while they still held it, and the
+runtime crashed later. Drop the patch when the baseline moves to a quickjs-ng
+revision that contains #1826.
+
+`0036-array-sort-merge.patch` replaces the 3-way quicksort in
+`Array.prototype.sort` with a stable bottom-up merge sort (insertion sort on
+runs of 8, then merges that are skipped when the two runs are already in
+order). With a user comparator every comparison is a JavaScript call, so the
+comparison count decides the cost: sorting 1,000,000 shuffled indices with a
+comparator takes 1,508 ms instead of 1,707 ms, already sorted input 56 ms
+instead of 258 ms (n - 1 comparisons), reversed input 218 ms instead of
+266 ms. The merge buffer adds one temporary slot array of the element count.
+Typed arrays keep using `rqsort`.
+
+`0037-local-date-offset.patch` makes a local `Date` built from fields
+(`new Date(y, m, d, ...)`, `setHours` and the other local setters) use the time
+zone offset in force at the resulting instant, as ECMA-262 `UTC(t)` asks.
+`set_date_fields` used the offset at the local fields read as UTC, so on DST
+change days the result was off by the change (Sydney `new Date(2026, 3, 5)` at
+01:00). It now takes the offsets a day before and after, keeps the candidate
+instants whose own offset agrees, the earlier one for a repeated time, and the
+offset before the transition for a skipped time. Drop the patch when quickjs-ng
+fixes `set_date_fields` upstream.
+
+`0038-skip-parens-of-division.patch` fixes `js_parse_skip_parens_token()`'s
+speculative lookahead when `/` divides an identifier named `of`, a keyword
+property name (`o.if / 2`, `o.of / 2`), or a template literal (`` `8` / 2 ``)
+inside parentheses (longbridge/nsh#6350). Previously any `of` identifier became
+`TOK_OF` so `/` was scanned as a regular expression, and failed lookahead scans
+(`js_parse_regexp`, `js_parse_template_part`, `next_token`) left a pending
+exception on the context. `of` now becomes `TOK_OF` only inside a `for (...)`
+or `for await (...)` header after a left-hand-side token, property names after
+`.` / `?.` normalize to `TOK_IDENT`, closed template literals normalize to
+`TOK_STRING`, and speculative lookahead errors clear the pending exception.
+Drop the patch when quickjs-ng fixes both `of` and pending lookahead exceptions
+upstream.
+
+`0039-float-mod-fast-path.patch` gives `OP_mod` an inline path for two Number
+operands when either is a float64. Before, any float operand fell through to
+`js_binary_arith_slow` (numeric conversion, tag dispatch, then `fmod`), which
+apps hit as soon as an int32 product overflows, as in `((i * 7919) % 500000)`.
+Integral operands below 2^53 are exact in int64, so the remainder is taken in
+integer arithmetic (it equals `fmod` there, and a zero result keeps the
+dividend's sign); everything else calls `fmod` as before. The result is
+stored as int32 when it fits, so the arithmetic that follows stays on the int
+fast paths. Sorting 1,000,000 indices with
+`(a, b) => cents(b) - cents(a) || a - b` takes 890 ms instead of 1,084 ms;
+`arrayops` from the ten-program suite drops from 3,030 ms to 1,602 ms.
+
+`0040-windows-timezone-offset.patch` makes the Windows `getTimezoneOffset(time)`
+return the offset in force at `time`. It returned the bias in force now for
+every instant, so in a zone with daylight time a local `Date` in the other
+half of the year was off by an hour (longbridge/nsh#6489). It now converts the
+instant with `SystemTimeToTzSpecificLocalTimeEx` and the zone's dynamic rules
+for that year, and falls back to the current bias outside the 1601..30827
+range `SYSTEMTIME` can hold. Drop it when quickjs-ng fixes the `_WIN32` branch.
+
+`0041-object-literal-shapes.patch` lets the objects a literal makes share the
+shapes of their first fields, not only the finished one. Those first shapes
+had no owner once the object moved on, so each `{ a, b, c, d, e, f }` cloned
+the empty shape again and rehashed, extended and relinked it once per field.
+Each context now keeps up to 512 transitions (shape, field, next shape) of
+`OP_define_field` on plain objects whose prototype is the context's
+`Object.prototype`, up to 32 fields, direct mapped by the content hash of the
+shape and the field. A transition is kept only when its slot misses on the same
+one twice in a row, so a literal that runs once keeps nothing and pays one
+failed lookup per field. Only names written in the bytecode get in, never
+computed ones. The cache owns both shapes of a transition: they are shared, so
+the usual copy-on-write protects them, and the GC marks them like the context's
+other shapes. Context destruction and `JS_SetClassProto` for objects release
+them. A spread into an empty literal (`{ ...style, color }`) of a plain object
+whose fields are all ordinary enumerable data, without indices or symbols,
+takes the source's shape and copies the values instead of listing its names
+and defining them one by one.
+
+`0043-generator-prologue-captures.patch` is quickjs-ng commit 9520aeb, "Fix
+use-after-free of a generator captured during its prologue". A generator object
+is created only after its function's prologue has run, so the variable
+references the prologue made (mapped `arguments`, closures in parameter
+defaults) held no reference to the generator, and the cycle collector could
+free the variables they still read. They now get that reference when the
+generator object exists. Drop the patch with the next quickjs-ng update that
+contains the commit.
+
+Patches `0044` to `0061` are backports of quickjs-ng fixes made after v0.18.0,
+one upstream commit each, almost all for memory errors that a script can
+trigger. They apply unchanged. Drop each one with the next quickjs-ng update
+that contains its commit. The scripts in `core/tests/quickjs_ng/` are upstream's
+own tests.
+
+| Patch | Commit | What went wrong before |
+| --- | --- | --- |
+| `0044-map-clear-iterator` | b15a5f1 | `clear()` of a Map or Set read a freed record that an iterator had kept |
+| `0045-finalization-unregister` | b3f3934 | `unregister()` read a freed entry when a held value was another entry's target |
+| `0046-module-value-lifetime` | c40c431 | Freeing a context during a top-level await left references to its freed modules |
+| `0047-failed-module-resolution` | a71d444 | A module in an import cycle kept a pointer to one that had failed to resolve |
+| `0048-regexp-delete-recompile` | 3d5cb14 | `replace()` read freed bytecode when `lastIndex` recompiled the RegExp |
+| `0049-string-slice-atoms` | 16ae782 | A long substring used as a key had no terminator, so number parsing read past it |
+| `0050-atom-append-in-place` | 5da8258 | `+=` changed the characters of a string that was a property name |
+| `0051-async-generator-reentry` | af108c8 | A `then` getter could resume an async generator that was still running |
+| `0052-async-generator-queue` | 97251ae | Requests queued behind the first on a completed async generator never settled |
+| `0053-variable-slot-limit` | 1a15283 | A function out of variable slots compiled with index 65535, out of bounds |
+| `0054-captured-variable-limit` | c835951 | The count of captured variables wrapped at 65536 |
+| `0055-eval-closure-variable-limit` | 691775b | The count of variables visible to a direct eval wrapped at 65536 |
+| `0056-eval-in-argument-scope` | 4589fdb | A direct eval in a parameter list without names indexed variable 65534 |
+| `0057-length-tracking-typed-array` | 947ffe4 | The C API reported the old length of a view after its buffer was resized |
+| `0058-callsite-internal-functions` | a13b615 | `CallSite.getFunction()` returned module bodies and engine closures |
+| `0059-clang-asan-arena` | 011bb50 | AddressSanitizer builds with older clang missed errors in small blocks |
+| `0060-new-super-call` | 01df546 | `new super()` compiled to bytecode with one value too few on the stack |
+| `0061-for-await-using-sync` | 010d0fb | `for (await using …)` in a plain function left closures pointing at a dead frame |
+
+`0052` is not a memory error; it completes `0051`, which queues more requests.
+With `0046` a module value counts like any other: `JS_ReadObject` returns one
+reference, and an embedder that takes the definition out of a module value has
+to free the value.
+
+Two fixes from the same period are left out because they are not memory errors:
+79bfe5a, which limits an object to 2^26 - 1 properties, and 1b519fa, which lets
+serialized objects refer to a RegExp.
+
+`0062-bytecode-module-resolution.patch` makes `JS_ReadObject` resolve a module
+the way compiling its source does. Reading a module already loaded what it
+imports, but never marked it as resolved. The next import that failed to
+resolve freed it with everything else that was not, even while the host held it
+or it waited in a top-level await. A module in an import cycle could also look at
+imports that had not been read yet, and kept a pointer to one that then failed
+to load. The patch also turns two crashes into exceptions: evaluating, from the
+module loader, a module that imports one still being loaded, and running out of
+memory while reading a module. quickjs-ng has the same bugs, as of 664effe.
+
+`0063-young-collections.patch` adds, behind `CONFIG_YOUNG_GC` (the `young-gc`
+feature, off by default), collections that look for cycles among the young
+objects only. The cycle collector subtracts the references that come from
+inside a set of objects, and what still has references is alive. That holds for
+any set: a reference from an old object is simply never subtracted, so no write
+barrier is needed. Objects start in `gc_obj_list` and move to `gc_old_list` once
+they outlive two young collections or a full one; two spare bits of the block
+header hold the age. A young collection starts when the net number of new
+objects reaches 10,000, or four times the young objects the last collection
+found alive, so its walk is paid for by what it frees. When fewer than one in
+eight were dead (a large structure is being built) the wait grows fourfold, up
+to a million. The size threshold still starts full collections, and `JS_RunGC`
+stays a full one. An object that is not part of the set can lose its last
+reference while cycles are being freed; it is queued and freed before the
+memory of the dead objects goes, as it can still point to them. A threshold of
+`(size_t)-1` turns off both kinds.
+`young-gc-stress` runs a young collection at nearly every object allocation.
+Without the define the engine behaves as before.
+
+`0065-map-key-buckets.patch` fixes the defect that quickjs-ng PR #1815 by
+Gabriel Elkind (pixelpax), https://github.com/quickjs-ng/quickjs/pull/1815,
+describes: the bucket of a `Map` or `Set` key was the low bits of its hash, and
+a multiplication never moves anything into those. Heap pointers are 16-byte
+aligned, so objects and symbols used 1 bucket in 16; the double of an integer
+below 2048 has 42 zero low bits, so all of those shared one bucket. #1815 runs
+the hash through a finalizer. That is slower than before for the keys whose low
+bits were fine, such as `2 ** 53 + 2 * i`, and for a map with one key.
+
+This patch does not mix the good bits. A number that is a 32-bit integer selects
+its bucket by its value, and any other number by the low bits of both halves of
+its double, as before. The bits above the table size are multiplied by the golden
+ratio and shift that bucket. So consecutive keys of any size have a bucket each,
+and multiples of a power of two still spread. Objects and symbols use the high
+bits of the product. Lookups compare the bits of two keys before they call
+`js_same_value_zero`, and `set` and `add` compute the bucket of a new key once
+instead of twice. Strings and BigInts beyond 64 bits keep their buckets.
+
+The patch also makes a string that is still in pieces (a rope) hash like the equal
+flat string: its tag and the length of every piece went into the hash, so a `Map`
+did not find one by the other. Drop the hash part when the baseline moves to a
+quickjs-ng release that contains #1815, unless that one measures slower.

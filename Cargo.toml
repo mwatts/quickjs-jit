@@ -1,6 +1,6 @@
 [package]
 name = "quickjs-jit"
-version = "0.12.11"
+version = "0.15.3"
 authors = ["Mees Delzenne <mees.delzenne@gmail.com>", "K. <kayo@illumium.org>"]
 edition = "2021"
 rust-version = "1.87"
@@ -9,7 +9,7 @@ readme = "README.md"
 description = "JIT-enabled high level bindings to the QuickJS JavaScript engine"
 keywords = ["quickjs", "ecmascript", "javascript", "es6", "es2020"]
 categories = ["api-bindings"]
-repository = "https://github.com/longbridge/rquickjs.git"
+repository = "https://github.com/longbridge/quickjs-jit"
 
 [lib]
 name = "rquickjs"
@@ -22,6 +22,7 @@ members = [
   "jit",
   "benchmarks",
   "macro",
+  "stdlib",
   "examples/native-module",
   "examples/module-loader",
   "examples/import-attributes",
@@ -29,12 +30,14 @@ members = [
   "examples/class-methods",
   "examples/exotic",
 ]
+# builds only for wasm32-unknown-unknown and is driven by wasm-test/runner.ts
+exclude = ["wasm-test"]
 
 [workspace.dependencies]
-rquickjs-core = { package = "quickjs-jit-core", version = "0.12.11", path = "core", default-features = false }
-rquickjs-macro = { package = "quickjs-jit-macro", version = "0.12.11", path = "macro", default-features = false }
-rquickjs-sys = { package = "quickjs-jit-sys", version = "0.12.11", path = "sys", default-features = false }
-rquickjs = { package = "quickjs-jit", version = "0.12.11", path = "./", default-features = false }
+rquickjs-core = { package = "quickjs-jit-core", version = "=0.15.3", path = "core", default-features = false }
+rquickjs-macro = { package = "quickjs-jit-macro", version = "=0.15.3", path = "macro", default-features = false }
+rquickjs-sys = { package = "quickjs-jit-sys", version = "=0.15.3", path = "sys", default-features = false }
+rquickjs = { package = "quickjs-jit", version = "=0.15.3", path = "./", default-features = false }
 
 [dependencies]
 indexmap-rs = { package = "indexmap", version = "2", optional = true }
@@ -136,6 +139,10 @@ dump-read-object = ["rquickjs-core/dump-read-object"]
 
 # Disable QuickJS assertions for faster performance
 disable-assertions = ["rquickjs-core/disable-assertions"]
+
+# Collect the young objects alone between full garbage collections: cyclic
+# garbage that dies young no longer costs a walk over the whole heap
+young-gc = ["rquickjs-core/young-gc"]
 
 # Enable compilation tests
 compile-tests = ["rquickjs-core/compile-tests"]

@@ -150,11 +150,11 @@ To remove this warning remove the use of the feature when specifying the depende
 mod map_keys {
     use crate::test_with;
 
-    // `0033-map-hash-mix.patch` changes only which bucket a key lands in.
-    // Every key family must still be found, equal keys must still meet, and
-    // deletes must still unlink the right record.
+    // The bucket of a key depends on its type and on the size of the table.
+    // Every key family must be found at every size, equal keys must meet, and
+    // deletes must unlink the right record.
     #[test]
-    fn every_key_family_is_found_after_mixing() {
+    fn every_key_family_is_found_at_every_table_size() {
         test_with(|ctx| {
             let ok: bool = ctx
                 .eval(
@@ -172,11 +172,46 @@ mod map_keys {
                     for (let i = 0; i < n; i += 2) ints.delete(i);
                     for (let i = 0; i < n; i++) check("deleted " + i, ints.has(i) === (i % 2 === 1));
 
+                    // An integer meets itself computed as a double.
+                    const asDouble = new Float64Array(1);
+                    for (const base of [0, 5000, 300000, 2 ** 20, 2 ** 31 - n, -n]) {
+                        const m = new Map();
+                        for (let i = base; i < base + n; i++) m.set(i, i);
+                        for (let i = base; i < base + n; i++) {
+                            asDouble[0] = i;
+                            check("as double " + i, m.get(asDouble[0]) === i && m.get(i / 4 * 4) === i);
+                        }
+                        check("absent", !m.has(base - 1) && !m.has(base + n) && !m.has(base + 0.25));
+                    }
+
+                    // All earlier keys are still found each time the table grows.
+                    for (const key of [i => i, i => 1.79e12 + i, i => 2 ** 53 + 2 * i, i => "k" + i, i => BigInt(i)]) {
+                        const m = new Map();
+                        for (let i = 0; i < 300; i++) {
+                            m.set(key(i), i);
+                            for (let j = 0; j <= i; j++) check("growing " + i + " " + j, m.get(key(j)) === j);
+                        }
+                        check("growing size", m.size === 300);
+                    }
+
                     const doubles = new Set();
                     for (let i = 0; i < n; i++) doubles.add(i + 0.5);
                     for (let i = 0; i < n; i++) check("double " + i, doubles.has(i + 0.5));
                     check("big", new Map([[2 ** 53 + 2, 1]]).get(2 ** 53 + 2) === 1);
                     check("bigint", new Map([[10n ** 30n, 1]]).get(10n ** 30n) === 1);
+
+                    // A string still in pieces is the same key as the flat one.
+                    for (const [l, r] of [["a", "b"], ["a", "键"]]) {
+                        const rope = l.repeat(9000) + r.repeat(9000);
+                        const flat = [l.repeat(9000), r.repeat(9000)].join("");
+                        // Other keys, so that there is more than one bucket.
+                        const others = Array.from({ length: 500 }, (_, i) => ["k" + i, 0]);
+                        const m = new Map([...others, [rope, 1]]);
+                        check("rope found by flat", m.get(flat) === 1);
+                        check("one entry", m.set(flat, 2).size === 501);
+                        const n = new Map([...others, [flat, 1]]);
+                        check("flat found by rope", n.has(l.repeat(9000) + r.repeat(9000)));
+                    }
 
                     const objects = [];
                     const byObject = new Map();

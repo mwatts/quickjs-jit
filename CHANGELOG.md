@@ -7,10 +7,186 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Performance
+
+- New `young-gc` feature, off by default: cyclic garbage that dies young is collected by walking
+  only the objects made recently, instead of the whole heap.
+- `Map`, `Set`, `WeakMap` and `WeakSet` spread their keys over the whole hash table. Small integers
+  shared one bucket, so 1,000 of them made each lookup about 20 times slower than it is now; objects
+  and symbols used 1 bucket in 16 (#34, after quickjs-ng
+  [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
+
+### Fixed
+
+- `Map` and `Set` find a long string built by concatenation when it is looked up by an equal string
+  built another way, and the reverse. They kept two entries for the same key (#34).
+- `arguments` and closures in parameter defaults keep the variables of a suspended generator alive.
+  When the generator was reachable only through its own frame, the garbage collector freed them, and
+  reading one crashed or returned `undefined` (#71).
+- Memory errors that scripts could trigger, fixed in quickjs-ng after v0.18.0 (#72): in `Map` and
+  `Set` `clear()`, `FinalizationRegistry.unregister()`, `replace()` with a RegExp that is recompiled
+  meanwhile, long substrings and strings under construction used as property names, re-entered async
+  generators, modules that wait in a top-level await or fail to resolve, functions with more than
+  65535 variables, direct `eval` in a parameter list, `new super()`, and `for (await using ...)`
+  outside an async function. The last two are now syntax errors.
+- `TypedArray::as_bytes` and `as_raw` follow the length of a resizable buffer. They returned `None`
+  once it had shrunk, and only the original part once it had grown (#72).
+- Every request queued on an async generator settles once the generator has completed (#72).
+- A module from `Module::declare_def` stays valid when another import fails to resolve (#72).
+- So does a module from `Module::load` or `Module::from_load_fn`. The engine freed it, even while it
+  waited in a top-level await (#73).
+- Bytecode modules that import each other, or source modules that import them back, load. Some of
+  these cycles failed with "Error resolving module" and a garbled name (#73).
+- A module loader that evaluates a module importing the one that is being loaded gets an error
+  instead of a crash (#73).
+
+- `quickjs-jit-stdlib`: `Buffer.from`, `buffer.copy` and the zlib functions no longer read freed memory when a getter
+  they run detaches their input. They throw.
+- `quickjs-jit-stdlib`: `Buffer.read*` at offset `2 ** 64`, and importing or unwrapping a symmetric
+  JWK whose `alg` is short or not ASCII, throw instead of panicking.
+
+### Changed
+
+- `CallSite.getFunction()` returns `undefined` for the body of a module and for the engine's own
+  functions (#72).
+- `quickjs-jit-sys`: a `JS_TAG_MODULE` value is reference counted like any other. `JS_ReadObject`
+  returns one reference to a module, so free it only once (#72).
+
+## quickjs-jit 0.15.3 - 2026-12-23
+
+### Fixed
+
+- `quickjs-jit-sys` built with the `bindgen` feature links on iOS devices again: the build script
+  strips bindgen's verbatim marker from the `qjsjit_` link names in every form bindgen prints
+  (longbridge/nsh#6802, #64).
+
+### Performance
+
+- Object literals reuse the shapes of their fields between runs, and a spread into an empty
+  literal copies a plain object in one step. A literal of 8 fields takes about a third of the
+  time (#68).
+- Short leaf functions, such as sort comparators, stay interpreted when the interpreter or a
+  builtin calls them, instead of paying for a native entry on every call (#63).
+- With no compiler built in, an attached JIT turns its probes off at a function's first hot
+  event, so it runs at about the interpreter's speed (#62).
+
+## quickjs-jit 0.15.2 - 2026-12-18
+
+### Fixed
+
+- On Windows, local `Date` conversions use the time zone offset in effect at the given
+  instant instead of today's offset, so dates on the other side of a DST change no longer
+  shift by an hour (longbridge/nsh#6489, #59).
+
+### Performance
+
+- `%` with float operands takes a fast path instead of the generic slow path (#57).
+
+## quickjs-jit 0.15.1 - 2026-12-17
+
+### Fixed
+
+- `quickjs-jit-sys` prefixes the global C symbols that QuickJS exports without the `JS_`
+  prefix (`js_malloc`, `js_free`, `js_realloc`, `js_strdup`, `lre_*`, `cr_*`, `u32toa` and
+  others, 67 in total) with `qjsjit_`, so a binary that also links another C library
+  defining the same names (such as MuJS through `mupdf-sys`) no longer binds QuickJS calls
+  to that library's allocator and crashes. The `JS_*` API and the Rust bindings are
+  unchanged (longbridge/nsh#6464, #56).
+- The parser's parenthesis lookahead no longer scans `/` after an `of` identifier as a
+  regular expression (`({ width: of / 2 })`, `for (let i = of / 2; ...)`), and failed
+  speculative scans no longer leave a pending `SyntaxError` on the context
+  (longbridge/nsh#6350, #55).
+
+## quickjs-jit 0.15.0 - 2026-12-16
+
 ### Breaking Changes
+
+- The vendored quickjs-ng moves from `0fdea21` (0.16.2+) to 0.18.0 (`d7215b0`). All
+  integration patches were rebased; embedders get the new engine's behavior, including:
+  - out-of-memory and internal errors can no longer be caught by JavaScript (quickjs-ng
+    #1810/#1814); they reach the host as an exception from `eval`/`call` instead;
+  - `PredefinedAtom::Concat` is removed, as the `concat` atom no longer exists upstream;
+  - in `quickjs-jit-sys`, `JSValueUnion.int32` is now a zero-extended 64-bit field,
+    `JSInterruptHandler` takes the `JSContext *` and `JS_LoadModule` takes import
+    attributes; new bindings include `JS_GetPropertyValue`, `JS_SetPropertyValue`,
+    `JS_NewPrivateSymbol`, `JS_SetDynamicImportFunc` and `JS_FinishDynamicImport`.
+
+### Changed
+
+- `Array.prototype.sort` sorts with a stable bottom-up merge sort instead of quicksort, so
+  sorting with a comparator makes fewer JavaScript calls; already sorted input costs n - 1
+  comparisons. Typed arrays keep the previous sort.
+- A JIT Baseline whose optimizing trial was deferred keeps fast entry instead of paying the
+  full native entry and exit on every call.
 
 ### Added
 
+- `quickjs-jit-sys` checks at compile time that the bindings declare `size_t` as wide as
+  `usize`, so bindings with the wrong width for the target (such as a Linux file reused for
+  Windows, where `size_t` must be 64-bit) fail the build instead of corrupting memory.
+
+### Fixed
+
+- `quickjs-jit-sys` builds for `wasm32-unknown-unknown` on Windows hosts. The build script
+  gave clang the vendored wasi-libc include directory as a verbatim `\\?\C:\...` path, where
+  the nested `#include <bits/alltypes.h>` could not be found; it now passes a plain absolute
+  path, for the include and the link-search directory alike.
+- `quickjs-jit-sys` keeps the user's `CFLAGS` on Windows and wasi targets. The build script
+  wrote its own flags (`/std:c11`, `--sysroot=...`) into the `CFLAGS` environment variable,
+  which replaced whatever the user had set there; it now hands them to `cc` directly, so a
+  user `CFLAGS` reaches the compiler on every target.
+- A local `Date` built from fields (`new Date(y, m, d, ...)` and the local setters) uses the
+  time zone offset at the resulting instant, as ECMA-262 `UTC(t)` requires, instead of the
+  offset at the fields read as UTC. On DST change days the result was off by the change
+  (`TZ=Australia/Sydney new Date(2026, 3, 5).getHours()` was 1). Windows is unchanged.
+
+## quickjs-jit 0.14.2 - 2026-11-03
+
+### Fixed
+
+- `find`, `findIndex`, `findLast` and `findLastIndex` no longer release an element twice when
+  the interrupt handler stops them, which freed elements the array still held and crashed the
+  runtime later (backport of quickjs-ng #1826).
+
+## quickjs-jit 0.14.1 - 2026-10-20
+
+### Fixed
+
+- `quickjs-jit-sys` packages `vendor/wasi-libc` and `wasm-shim`, so the published crate builds
+  for `wasm32-unknown-unknown` (0.14.0's package left them out and its build script stopped).
+
+### Breaking Changes
+
+- `quickjs-jit-stdlib` vendors only LLRT's `buffer`, `crypto`, `path`, `url` and `zlib`
+  modules and the LLRT libraries they need (17 of 42 crates). Its features are
+  `buffer`, `crypto`, `path`, `url`, `zlib` (the defaults, as before) and `zlib-zstd`;
+  0.14.0's other features (`fetch`, `fs`, `http`, `os`, the backend selectors such as
+  `crypto-ring`, ...) and their modules are removed. Hosts using the defaults and
+  `zlib-zstd` need no change. The other crates are unchanged and keep the shared
+  version.
+
+## quickjs-jit 0.14.0 - 2026-10-20
+
+All quickjs-jit crates share this version and pin each other exactly. The entries below
+cover quickjs-jit since 0.12.11; the merged upstream changes are listed under rquickjs
+0.13.0 and 0.14.0 below.
+
+### Breaking Changes
+
+- Based on rquickjs 0.14.0 and quickjs-ng `0fdea21` (0.16.2+) instead of rquickjs 0.12.2 and
+  quickjs-ng 0.15.1, with rquickjs 0.14's API (`ArrayBuffer::as_raw` returns `NonNull<[u8]>`,
+  unsafe `as_bytes` / `as_slice`, the resizable `JS_NewArrayBuffer`, `wasm32-unknown-unknown`).
+  QuickJS bytecode format 28 instead of 26. The JIT patch set is rebased onto it.
+
+### Added
+
+- `quickjs-jit-stdlib` vendors LLRT's standard modules and libraries (revision `d9fd873e`) as
+  source, one Cargo feature per module, pure-Rust backends by default and zstd behind
+  `zlib-zstd`; it is published with the other crates. Buffer storage and every byte array the
+  modules hand to JS are allocated by QuickJS, so `Runtime::set_memory_limit` bounds them;
+  PBKDF2 work (iterations times output blocks) is capped at 10,000,000.
+- `scripts/regen-quickjs-patches.py` regenerates `sys/patches` and their fingerprints from a
+  branch of `sys/quickjs`; `make publish-dry-run` verifies the whole release set.
 - Add pre-generated bindings for `riscv64gc-unknown-linux-gnu` and `riscv64a23-unknown-linux-gnu`
 - JIT M2: Tier 1 and Tier 2 now support the remaining comparison, bitwise, shift, `%`, unary
   numeric, constant, stack-shuffle, tail-call, `null`, and empty-string opcodes; the JIT ABI
@@ -34,17 +210,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Spread Map, Set, WeakMap and WeakSet keys across hash buckets
-  (`0033-map-hash-mix.patch`, a backport of quickjs-ng
-  [#1815](https://github.com/quickjs-ng/quickjs/pull/1815) by Gabriel Elkind).
-  Object and symbol keys used at most 1 bucket in 16 and small integer keys
-  shared one bucket.
-
 - Benchmark forced Tier 2 direct calls only after the required caller/callee
   publications settle; reject compilation during the timed batch and refresh
   stale local workload checksums.
 
 ### Security
+
+## [0.14.0] - 2026-09-17
+
+### Breaking Changes
+
+- Removed unused trait `StaticJsFunction`.
+
+### Added
+
+- Added `Exception::throw_dom`, `PredefinedAtom::DOMException`, and `intrinsic::DOMException`.
+- Support for `wasm32-unknown-unknown` from [@mrchantey]
+
+### Fixed
+
+- Fixed `Params::is_constructor` to return the suggested value instead of `false`.
+- Fixed `ExoticMethod` to fix type checking for `&Ctx`
+- Fixed `Ctx::execute_pending_job` treating a job that threw the same as one that ran successfully, leaving the exception pending on the runtime instead of clearing it.
+- Fixed `Object::instance_of` leaving a pending exception on the runtime when the checked object isn't an instance of the given Rust class.
+
+## [0.13.0] - 2026-09-07
+
+### Breaking Changes
+
+- `TypedArray::as_bytes`, `ArrayBuffer::as_bytes` and `ArrayBuffer::as_slice` are now `unsafe fn`, and the unsound safe `AsRef<[T]>` impls for `TypedArray` and `ArrayBuffer` were removed in favor of the new `unsafe fn TypedArray::as_slice` #[736](https://github.com/DelSkayn/rquickjs/issues/736)
+- `TypedArray::as_raw` and `ArrayBuffer::as_raw` now return `NonNull<[u8]>` slice pointers, and the unnameable `RawArrayBuffer` type has been removed.
+
+### Added
+
+- Add pre-generated bindings for `riscv64gc-unknown-linux-gnu` and `riscv64a23-unknown-linux-gnu`
+- `ArrayBuffer::new`-backed buffers now support `ArrayBuffer.prototype.transfer` to a different length instead of always failing
+
+### Fixed
+
+- Fixed deadlock when dropping a `Context` while the runtime lock is held under the `parallel` feature
+- Updated `sys/quickjs` to `2c620e4` (quickjs-ng 0.16.2) and adapted `ArrayBuffer` callbacks to the new `JSReallocArrayBufferDataFunc` contract
+- Removed stale `RefCountHeader` cast in `drop_context` (field moved to allocator header in quickjs-ng)
+
+### Security
+
+- Fixed `TypedArray`/`ArrayBuffer` byte-slice accessors returning a safe `&[u8]` that could be mutated, detached or reallocated by JS running while the slice was still borrowed #[736](https://github.com/DelSkayn/rquickjs/issues/736)
 
 ## [0.12.2] - 2026-07-27
 

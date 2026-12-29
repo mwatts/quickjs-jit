@@ -212,9 +212,41 @@ mod map_keys {
                         check("growing size", m.size === 300);
                     }
 
+                    // The first key after a map was emptied decides whether it keeps
+                    // its hash. Every family follows every other one, after clear()
+                    // and after deletes, also while an iterator holds a record.
+                    for (const before of families) {
+                        const m = new Map();
+                        for (const after of families) {
+                            for (const empty of [() => m.clear(), () => { for (const k of m.keys()) m.delete(k); }]) {
+                                for (let i = 0; i < 70; i++) m.set(before(i), -1);
+                                const held = m.keys();
+                                held.next();
+                                empty();
+                                check("emptied", m.size === 0 && !m.has(before(0)) && !m.has(after(1)));
+                                for (let i = 0; i < 70; i++) {
+                                    m.set(after(i), i);
+                                    check("refill " + i, m.get(after(0)) === 0 && m.get(after(i)) === i);
+                                }
+                                for (let i = 0; i < 70; i++) check("refilled " + i, m.get(after(i)) === i);
+                                check("refilled size", m.size === 70 && [...m.values()].every((v, i) => v === i));
+                                check("held iterator", held.next().value === after(0));
+                                empty();
+                            }
+                        }
+                    }
+
                     const doubles = new Set();
                     for (let i = 0; i < n; i++) doubles.add(i + 0.5);
                     for (let i = 0; i < n; i++) check("double " + i, doubles.has(i + 0.5));
+                    // Fractions that share buckets unevenly in a large table, and
+                    // whole numbers between them.
+                    for (const [start, step] of [[1083.375, 0.1], [0.25, 1.5], [450600, 0.25]]) {
+                        const m = new Map();
+                        for (let i = 0; i < 9000; i++) m.set(start + i * step, i);
+                        for (let i = 0; i < 9000; i++) check("fraction " + i, m.get(start + i * step) === i);
+                        check("no fraction", m.size === 9000 && !m.has(start - step) && !m.has(start + step / 2));
+                    }
                     check("big", new Map([[2 ** 53 + 2, 1]]).get(2 ** 53 + 2) === 1);
                     check("bigint", new Map([[10n ** 30n, 1]]).get(10n ** 30n) === 1);
 

@@ -423,10 +423,24 @@ gives them collisions.
 
 So a map keeps the multiplication until it is seen to fail. When the table grows
 beyond 8 buckets, `map_hash_is_poor` follows the chains of up to eight of the last
-records; one of 12 records, where a good hash has two on average, shows that the
+records; a long one, where a good hash has two records on average, shows that the
 hash fails. Several records are looked at because in a map of mixed keys only
 those of one type may share a bucket. There is no change below 16 records:
 building such a map with the second hash costs more than its short chains do.
+
+For objects and symbols 12 records are long, for other keys 24. The number of
+records walked does not tell the time: the multiplication gives evenly spaced
+numbers chains of equal length whose records are close together in memory, and
+the CPU predicts those. Reading `1.7e12 + 84180 * i` in order, seven records for
+each lookup took 27 ns, and 1.5 records with a random hash 29 ns. Limits of 16 to
+48 were timed with random starts and steps; with 24 no case was slower than
+before, and a higher one gives up more of the gain.
+
+Fractions can share buckets unevenly, and then eight neighbouring records say
+little. So from 1024 buckets on, `map_hash_is_poor_on_average` also looks at 128
+buckets from the whole table after each growth, and rejects the first hash when
+the chain of a record has 20 records on average. Limits of 10 and 13 made building
+some maps 10% slower than before.
 
 The second hash does not mix the good bits either. A number that is a 32-bit
 integer selects its bucket by its value, and any other number by the low bits of
@@ -440,19 +454,28 @@ symbols use the high bits of the product.
 Some evenly spaced keys collide with the second hash too, and the first one can be
 good again in a larger table. So such a map tries the hashes in order each time it
 grows: the first, the second, then a random one (`map_hash_random`). After the
-relink there is one record per bucket, and a chain of 5 records rejects the hash.
+relink there is one record per bucket. The limits for the first hash are the same,
+and a chain of 5 records rejects the second.
 The random hash is the last choice because it gives consecutive keys collisions
 and puts them in no order. With 1,000,000 evenly spaced keys that order is worth
 more than short chains, so above 65536 buckets the second hash is only rejected
 at 12 records. A map whose first hash never fails is linked
 once per growth, as before.
 
+The keys of a map that was emptied, by `clear()` or by deleting them all, may be
+followed by keys of another kind, for which the first hash is the better one. So
+the first key that is added to such a map decides. The second and the random hash
+suit any object or symbol, and the table is kept. With any other key the map starts
+again as a new one does. This is checked where the table grows, so that adding a
+key costs nothing more. A map that never left the first hash is not affected.
+
 Strings and BigInts beyond 64 bits have one hash.
 
 `map_find_record_at` has a loop for each kind of key, and only the rest, such as
-ropes, calls `js_same_value_zero`. That and computing the bucket of a new key once
-instead of twice in `set` and `add` pay for the extra work, so small maps are not
-slower than before.
+ropes, calls `js_same_value_zero`. The loop for doubles has one branch per record,
+because the first hash may keep chains of up to 20 records. That and computing the bucket of a new key once
+instead of twice in `set`, `add` and `getOrInsert` pay for the extra work, so small
+maps are not slower than before.
 
 The patch also makes a string that is still in pieces (a rope) hash like the equal
 flat string: its tag and the length of every piece went into the hash, so a `Map`

@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- New `young-gc` feature, off by default: cyclic garbage that dies young is collected by walking
-  only the objects made recently, instead of the whole heap.
 - `Map`, `Set`, `WeakMap` and `WeakSet` spread their keys over the whole hash table. Small integers
   shared one bucket, so 1,000 of them made each lookup about 20 times slower than it is now; objects
   and symbols used 1 bucket in 16 (#34, after quickjs-ng
@@ -20,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Map` and `Set` find a long string built by concatenation when it is looked up by an equal string
   built another way, and the reverse. They kept two entries for the same key (#34).
+
+## quickjs-jit 0.15.4 - 2026-12-29
+
+### Performance
+
+- New `young-gc` feature, off by default: cyclic garbage that dies young is collected by walking
+  only the objects made recently, instead of the whole heap (#70).
+
+### Fixed
+
 - `arguments` and closures in parameter defaults keep the variables of a suspended generator alive.
   When the generator was reachable only through its own frame, the garbage collector freed them, and
   reading one crashed or returned `undefined` (#71).
@@ -39,11 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these cycles failed with "Error resolving module" and a garbled name (#73).
 - A module loader that evaluates a module importing the one that is being loaded gets an error
   instead of a crash (#73).
-
-- `quickjs-jit-stdlib`: `Buffer.from`, `buffer.copy` and the zlib functions no longer read freed memory when a getter
-  they run detaches their input. They throw.
+- Running out of memory while an object's prototype changes, or while a built-in is made on first
+  use, no longer aborts the process when the runtime is freed (#77).
+- `quickjs-jit-stdlib`: `Buffer.from`, `buffer.copy` and the zlib functions no longer read freed
+  memory when a getter they run detaches their input. They throw (#75).
 - `quickjs-jit-stdlib`: `Buffer.read*` at offset `2 ** 64`, and importing or unwrapping a symmetric
-  JWK whose `alg` is short or not ASCII, throw instead of panicking.
+  JWK whose `alg` is short or not ASCII, throw instead of panicking (#75).
+- `Ctx::spawn`, `Async` functions and `Promised` values work on a `Runtime`, where they panicked. The
+  future runs in a pending job and must finish without waiting. So a host without an `AsyncRuntime`
+  can call `crypto.subtle`, `crypto.randomFill`, `Blob.text` and the callback forms of `zlib`
+  (#76).
 
 ### Changed
 

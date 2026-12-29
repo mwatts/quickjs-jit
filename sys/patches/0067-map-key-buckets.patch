@@ -133,7 +133,7 @@ diff --git a/quickjs.c b/quickjs.c
 +                                     struct list_head *el)
 +{
 +#if defined(__GNUC__) || defined(__clang__)
-+    if (++*n > 4)
++    if (unlikely(++*n > 4))
 +        __builtin_prefetch((void *)(2 * (uintptr_t)el - (uintptr_t)*pprev + 16));
 +#endif
 +    *pprev = el;

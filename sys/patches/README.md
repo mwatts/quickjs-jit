@@ -429,7 +429,7 @@ the keys that lose the most buckets by them:
 - For an integer below 2 ** 16 in magnitude the multiplication starts from its
   value. Before, it started from the same bits shifted up by 21 minus the bit
   length, so such integers used 1 bucket in 32 or fewer. Two of them with the same
-  bit length that share a bucket now shared one before. The shifts of different bit
+  sign and bit length that share a bucket now shared one before. The shifts of different bit
   lengths kept multiples of a power of two apart; above the table size every bit
   length now adds its own offset for that.
 - All other keys keep their hash: larger integers, fractions, strings and BigInts.
@@ -451,6 +451,8 @@ of twice in `set`, `add` and `getOrInsert`. Numbers can still have long chains. 
 the records of such a chain are beyond the L2 cache the short loop alone was slower
 than the old one (0.83x with 40,000 keys), so `map_prefetch_next` fetches ahead by the
 distance between the last two records, which is constant for evenly spaced keys.
+It starts after four records: in a chain of one or two it fetched memory for
+nothing, and reading 1,000,000 daily timestamps was slower.
 
 The patch also makes a string that is still in pieces (a rope) hash like the equal
 flat string: its tag and the length of every piece went into the hash, so a `Map`

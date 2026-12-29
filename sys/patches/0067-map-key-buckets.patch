@@ -107,7 +107,7 @@ diff --git a/quickjs.c b/quickjs.c
          u.d = d;
          h = (u.u32[0] ^ u.u32[1]) * 3163;
          tag = JS_TAG_FLOAT64;
-@@ -59287,24 +59332,174 @@
+@@ -59287,24 +59332,178 @@
          h = 0;
          break;
      }
@@ -125,13 +125,16 @@ diff --git a/quickjs.c b/quickjs.c
 +    return js_same_value_zero(ctx, a, b);
 +}
 +
-+/* Records of evenly spaced keys that share a bucket are often evenly spaced in
-+   memory too: fetch the record after the next one early. */
-+static inline void map_prefetch_next(struct list_head **pprev,
++/* Call this for each record 'el' of a chain, with 'n' starting at 0. Records of
++   evenly spaced keys that share a bucket are often evenly spaced in memory too, so
++   in a long chain fetch the next one early. In a short chain that would only cost
++   memory bandwidth. */
++static inline void map_prefetch_next(struct list_head **pprev, uint32_t *n,
 +                                     struct list_head *el)
 +{
 +#if defined(__GNUC__) || defined(__clang__)
-+    __builtin_prefetch((void *)(2 * (uintptr_t)el - (uintptr_t)*pprev + 16));
++    if (++*n > 4)
++        __builtin_prefetch((void *)(2 * (uintptr_t)el - (uintptr_t)*pprev + 16));
 +#endif
 +    *pprev = el;
 +}
@@ -141,6 +144,7 @@ diff --git a/quickjs.c b/quickjs.c
 +                                       JSValueConst key, uint32_t h)
 +{
 +    struct list_head *el, *prev, *head = &s->hash_table[h];
++    uint32_t len = 0;
 +    int tag = JS_VALUE_GET_TAG(key), tag1;
      JSMapRecord *mr;
 -    uint32_t h;
@@ -179,7 +183,7 @@ diff --git a/quickjs.c b/quickjs.c
 +    case JS_TAG_INT:
 +        prev = head->next;
 +        list_for_each(el, head) {
-+            map_prefetch_next(&prev, el);
++            map_prefetch_next(&prev, &len, el);
 +            mr = list_entry(el, JSMapRecord, hash_link);
 +            tag1 = JS_VALUE_GET_TAG(mr->key);
 +            if (tag1 == JS_TAG_INT) {
@@ -194,7 +198,7 @@ diff --git a/quickjs.c b/quickjs.c
 +    case JS_TAG_SHORT_BIG_INT:
 +        prev = head->next;
 +        list_for_each(el, head) {
-+            map_prefetch_next(&prev, el);
++            map_prefetch_next(&prev, &len, el);
 +            mr = list_entry(el, JSMapRecord, hash_link);
 +            tag1 = JS_VALUE_GET_TAG(mr->key);
 +            if (tag1 == JS_TAG_SHORT_BIG_INT) {
@@ -259,7 +263,7 @@ diff --git a/quickjs.c b/quickjs.c
 +               no -0 in a map, so equal doubles have the same bits. */
 +            list_for_each(el, head) {
 +                mr = list_entry(el, JSMapRecord, hash_link);
-+                map_prefetch_next(&prev, el);
++                map_prefetch_next(&prev, &len, el);
 +                u1.d = JS_VALUE_GET_FLOAT64(mr->key);
 +                if (unlikely((u1.u64 == u.u64) |
 +                             (is_int & (JS_VALUE_GET_INT(mr->key) == n)))) {
@@ -292,7 +296,7 @@ diff --git a/quickjs.c b/quickjs.c
  static void map_hash_resize(JSContext *ctx, JSMapState *s)
  {
      uint32_t new_hash_size, i, h;
-@@ -59321,18 +59516,17 @@
+@@ -59321,18 +59520,17 @@
      if (!new_hash_table)
          return;
  
@@ -314,7 +318,7 @@ diff --git a/quickjs.c b/quickjs.c
      s->record_count_threshold = new_hash_size * 2;
  }
  
-@@ -59357,10 +59551,10 @@
+@@ -59357,10 +59555,10 @@
          return NULL; // pacify compiler
  }
  
@@ -328,7 +332,7 @@ diff --git a/quickjs.c b/quickjs.c
      JSMapRecord *mr;
  
      mr = js_malloc(ctx, sizeof(*mr));
-@@ -59382,7 +59576,6 @@
+@@ -59382,7 +59580,6 @@
      } else {
          mr->key = js_dup(key);
      }
@@ -336,7 +340,7 @@ diff --git a/quickjs.c b/quickjs.c
      list_add_tail(&mr->hash_link, &s->hash_table[h]);
      list_add_tail(&mr->link, &s->records);
      s->record_count++;
-@@ -59392,6 +59585,12 @@
+@@ -59392,6 +59589,12 @@
      return mr;
  }
  
@@ -349,7 +353,7 @@ diff --git a/quickjs.c b/quickjs.c
  /* Remove the weak reference from the object weak
     reference list. we don't use a doubly linked list to
     save space, assuming a given object has few weak
-@@ -59451,6 +59650,7 @@
+@@ -59451,6 +59654,7 @@
      JSMapState *s = JS_GetOpaque2(ctx, this_val, JS_CLASS_MAP + magic);
      JSMapRecord *mr;
      JSValueConst key, value;
@@ -357,7 +361,7 @@ diff --git a/quickjs.c b/quickjs.c
      int is_set;
  
      if (!s)
-@@ -59463,11 +59663,12 @@
+@@ -59463,11 +59667,12 @@
          value = JS_UNDEFINED;
      else
          value = argv[1];
@@ -372,7 +376,7 @@ diff --git a/quickjs.c b/quickjs.c
          if (!mr)
              return JS_EXCEPTION;
      }
-@@ -59501,6 +59702,7 @@
+@@ -59501,6 +59706,7 @@
      JSMapRecord *mr;
      JSValueConst key;
      JSValue value;
@@ -380,7 +384,7 @@ diff --git a/quickjs.c b/quickjs.c
  
      if (!s)
          return JS_EXCEPTION;
-@@ -59509,19 +59711,22 @@
+@@ -59509,19 +59715,22 @@
      key = map_normalize_key_const(ctx, argv[0]);
      if (s->is_weak && !is_valid_weakref_target(key))
          return JS_ThrowTypeError(ctx, "invalid value used as WeakMap key");

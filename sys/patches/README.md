@@ -447,7 +447,17 @@ a table has at most 16 records, and walking those costs no more than buckets do.
 
 `map_find_record_at` has a loop for each kind of key, and only the rest, such as
 ropes, calls `js_same_value_zero`. The bucket of a new key is computed once instead
-of twice in `set`, `add` and `getOrInsert`. Numbers can still have long chains. When
+of twice in `set`, `add`, `getOrInsert` and the `Set` operations. `map_hash_bucket`
+handles most doubles inline and calls `map_hash_bucket_slow` for the rest. With the
+call, maps of evenly spread fractions (`a + i / 1024`) were 0.98x to build and 0.93x
+in `Set.prototype.intersection`. Whether a double is an integer is read from its
+bits, because converting it there and back cost 3% in the same maps.
+
+A lookup of a key that is absent can be slower than before for small integers and
+BigInts (0.85x to 0.95x). They all shared a few buckets, so other keys nearly always
+met an empty one. Any hash that spreads the keys has this cost.
+
+Numbers can still have long chains. When
 the records of such a chain are beyond the L2 cache the short loop alone was slower
 than the old one (0.83x with 40,000 keys), so `map_prefetch_next` fetches ahead by the
 distance between the last two records, which is constant for evenly spaced keys.

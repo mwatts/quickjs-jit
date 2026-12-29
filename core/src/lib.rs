@@ -174,7 +174,7 @@ mod map_keys {
 
                     // An integer meets itself computed as a double.
                     const asDouble = new Float64Array(1);
-                    for (const base of [0, 5000, 300000, 2 ** 20, 2 ** 31 - n, -n]) {
+                    for (const base of [0, 5000, 300000, 2 ** 20, 2 ** 16 - n / 2, -(2 ** 16) - n / 2, 2 ** 31 - n, -n]) {
                         const m = new Map();
                         for (let i = base; i < base + n; i++) m.set(i, i);
                         for (let i = base; i < base + n; i++) {
@@ -191,16 +191,15 @@ mod map_keys {
                     }
 
                     // All earlier keys are still found each time the table grows.
-                    // The first families change to the second hash while it grows, the
-                    // timestamps of whole days keep theirs, and a map of mixed keys
-                    // changes when only some of its keys share a bucket. The families
-                    // with a step of 38 and 41 change to the random hash.
+                    // The hash of small integers, objects and symbols changes at 16
+                    // buckets. The family around 2 ** 16 has integers on both sides
+                    // of the limit for small ones, and so has the negative one.
                     const pool = Array.from({ length: 300 }, (_, i) => i % 2 ? { i } : Symbol(i));
                     const families = [
                         i => i, i => i + 0.5, i => 1.79e12 + i, i => BigInt(i), i => pool[i],
                         i => 2 ** 53 + 2 * i, i => 1.7e12 + i * 86400000, i => "k" + i,
                         i => 1790000000000000000n + BigInt(i) * 4194304n, i => i % 2 ? i : i + 0.5,
-                        i => i * 38, i => 1.7e9 + i * 41, i => i % 3 ? i * 38 : pool[i],
+                        i => 2 ** 16 - 150 + i, i => 150 - 2 ** 16 - i, i => 65500 + i / 4, i => i * 38, i => 1.7e9 + i * 41, i => i % 3 ? i * 38 : pool[i],
                         i => i % 2 ? i : "k" + i, i => [i, i + 0.5, "k" + i, BigInt(i), pool[i]][i % 5],
                     ];
                     for (const key of families) {
@@ -212,8 +211,7 @@ mod map_keys {
                         check("growing size", m.size === 300);
                     }
 
-                    // The first key after a map was emptied decides whether it keeps
-                    // its hash. Every family follows every other one, after clear()
+                    // A map that was emptied keeps its table. Every family follows every other one, after clear()
                     // and after deletes, also while an iterator holds a record.
                     for (const before of families) {
                         const m = new Map();
